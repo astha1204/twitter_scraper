@@ -7,7 +7,7 @@ import io
 
 # --- 1. Connect to MongoDB ---
 client = MongoClient("mongodb://localhost:27017/")
-db = client["telegram_db"]
+db = client["twitter_db"]
 fs = gridfs.GridFS(db)
 
 # --- 2. Pick a file to view ---

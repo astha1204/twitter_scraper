@@ -1,100 +1,137 @@
-import os
-import io
-import schedule
-import time
-from dotenv import load_dotenv
-from telethon import TelegramClient
-from db.mongo_config import messages_collection, fs
-from db.minio_config import minio_client, bucket_name
+# import os
+# import io
+# import time
+# import schedule
+# import requests
+# from dotenv import load_dotenv
+# import tweepy
+# from db.mongo_config import tweets_collection, fs
+# from db.minio_config import minio_client, bucket_name
 
-load_dotenv()
+# # --- Load env ---
+# load_dotenv()
+# bearer_token = os.getenv("TWITTER_BEARER_TOKEN")
 
-# Load from .env
-api_id = int(os.getenv("API_ID"))
-api_hash = os.getenv("API_HASH")
-phone = os.getenv("PHONE")
+# if not bearer_token:
+#     raise ValueError("❌ Missing TWITTER_BEARER_TOKEN in .env")
 
-# Setup Telegram client
-telegram = TelegramClient("session_name", api_id, api_hash)
+# client = tweepy.Client(bearer_token=bearer_token)
 
-# Your channel IDs
-chat_ids = [
-    -1002654095731,
-    -1001704393040,
-    -1001330162895,
-    -1001554189930,
-    -1001401190279,
-]
+# # Track last seen tweet for deduplication
+# last_seen = {}
 
-async def fetch_and_store():
-    """Fetch new messages from multiple Telegram channels and save them."""
-    await telegram.start(phone=phone)
-
-    for chat_id in chat_ids:
-        print(f"📌 Fetching messages from {chat_id}...")
-        try:
-            # Resolve entity (ensures Telethon recognizes the chat)
-            entity = await telegram.get_entity(chat_id)
-
-            async for message in telegram.iter_messages(entity, limit=50):
-                doc = {
-                    "message_id": message.id,
-                    "text": message.text,
-                    "date": str(message.date),
-                    "sender_id": message.sender_id,
-                    "chat_id": chat_id,
-                }
-
-                # --- Handle media ---
-                if message.media:
-                    buffer = io.BytesIO()
-                    await message.download_media(file=buffer)
-                    buffer.seek(0)
-
-                    content_type = getattr(message.file, "mime_type", "application/octet-stream")
-
-                    # 1) Save to GridFS
-                    file_id = fs.put(
-                        buffer,
-                        filename=f"{message.id}",
-                        content_type=content_type,
-                    )
-                    doc["gridfs_id"] = str(file_id)
-
-                    # 2) Save to MinIO
-                    buffer.seek(0)
-                    minio_client.put_object(
-                        bucket_name,
-                        f"{message.id}",
-                        buffer,
-                        length=len(buffer.getvalue()),
-                        content_type=content_type,
-                    )
-                    doc["minio_object"] = f"{message.id}"
-
-                # --- Save metadata ---
-                messages_collection.insert_one(doc)
-                print(f"✅ Saved message {message.id} from {chat_id}")
-
-        except Exception as e:
-            print(f"❌ Error fetching from {chat_id}: {e}")
+# # Choose one user (to reduce rate limit errors)
+# users = ["narendramodi"]
 
 
-def job():
-    """Run async fetch task inside schedule."""
-    with telegram:
-        telegram.loop.run_until_complete(fetch_and_store())
+# def fetch_and_store():
+#     """Fetch latest tweets for users and save them."""
+#     for username in users:
+#         print(f"📌 Fetching tweets for @{username}...")
+
+#         try:
+#             user_data = client.get_user(username=username)
+#             if not user_data or not user_data.data:
+#                 print(f"⚠️ Could not find user {username}")
+#                 continue
+
+#             user_id = user_data.data.id
+#             since_id = last_seen.get(username)
+
+#             tweets = client.get_users_tweets(
+#                 id=user_id,
+#                 since_id=since_id,
+#                 max_results=10,  # valid range: 5–100
+#                 tweet_fields=["id", "text", "created_at"],
+#                 expansions=["attachments.media_keys"],
+#                 media_fields=["url", "type"]
+#             )
+
+#             if not tweets.data:
+#                 print("✅ No new tweets.")
+#                 continue
+
+#             # update last_seen with newest tweet
+#             last_seen[username] = tweets.data[0].id
+
+#             # safe includes/media
+#             includes = tweets.includes if tweets.includes else {}
+#             media_map = {m["media_key"]: m for m in includes.get("media", [])}
+
+#             # process each tweet
+#             for tweet in tweets.data:
+#                 doc = {
+#                     "tweet_id": int(tweet.id),
+#                     "text": tweet.text,
+#                     "date": str(tweet.created_at),
+#                     "user_id": user_id,
+#                     "username": username,
+#                 }
+
+#                 # --- Handle media ---
+#                 if hasattr(tweet, "attachments") and "media_keys" in tweet.attachments:
+#                     doc["media_ids"] = []
+#                     for key in tweet.attachments["media_keys"]:
+#                         media = media_map.get(key)
+#                         if media and "url" in media:
+#                             try:
+#                                 resp = requests.get(media["url"], stream=True)
+#                                 resp.raise_for_status()
+#                                 buffer = io.BytesIO(resp.content)
+
+#                                 # Save to GridFS
+#                                 file_id = fs.put(
+#                                     buffer,
+#                                     filename=f"{tweet.id}",
+#                                     content_type="image/jpeg"
+#                                 )
+#                                 doc["media_ids"].append(str(file_id))
+
+#                                 # Save to MinIO
+#                                 buffer.seek(0)
+#                                 minio_client.put_object(
+#                                     bucket_name,
+#                                     f"{tweet.id}.jpg",
+#                                     buffer,
+#                                     length=len(buffer.getvalue()),
+#                                     content_type="image/jpeg",
+#                                 )
+
+#                                 doc["minio_object"] = f"{tweet.id}.jpg"
+
+#                             except Exception as e:
+#                                 print(f"❌ Error downloading media: {e}")
+
+#                 # --- Save tweet metadata ---
+#                 tweets_collection.insert_one(doc)
+#                 print(f"✅ Saved tweet {tweet.id} from @{username}")
+
+#         except tweepy.TooManyRequests:
+#             print("⚠️ Rate limit hit. Skipping this user for now...")
+#             continue
+#         except Exception as e:
+#             print(f"❌ Error fetching tweets: {e}")
 
 
-# Run once at startup
-job()
+# def job():
+#     fetch_and_store()
 
-# Schedule every 60 minutes
-schedule.every(60).minutes.do(job)
 
-print("📌 Scheduler started... Fetching every 60 mins.")
+# if __name__ == "__main__":
+#     # run once immediately
+#     job()
 
-# Keep running forever
-while True:
-    schedule.run_pending()
-    time.sleep(1)
+#     # then every 60 mins
+#     schedule.every(60).minutes.do(job)
+#     print("📌 Twitter scheduler started... Fetching every 60 mins.")
+
+#     while True:
+#         schedule.run_pending()
+#         time.sleep(1)
+
+from twitter_fetcher import fetch_and_store
+
+if __name__ == "__main__":
+    print("📌 Running one-time Twitter fetch...")
+    fetch_and_store()
+    print("✅ Done.")
